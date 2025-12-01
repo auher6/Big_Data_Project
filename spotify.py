@@ -1,16 +1,24 @@
 import pandas as pd
-from Misra_Gries import MisraGries
-from Space_Saving import space_saving
 import re
-from collections import Counter
 import matplotlib.pyplot as plt
+from collections import Counter
+from Misra_Gries import MisraGries
+from OptimizedSpaceSaving import SpaceSaving
+import math
 
-# Update to your local CSV path
-CSV_PATH = r"C:\Users\auher\Downloads\archive (3)\spotify_history.csv" 
-TOP_K = 100  # How many top artists to compare
+# -----------------------------
+# Configuration
+# -----------------------------
+CSV_PATH = r"C:\Users\auher\Downloads\archive (3)\spotify_history.csv"
+TOP_K = 100
+counter_values = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 200, 300, 400, 500, 525, 550, 575, 600]
+fixed_k_for_time_memory = 100  # fixed k for theoretical runtime & memory
+subset_sizes = [1000, 5000, 10000, 50000, 100000, 200000]  # for scaling with m
 
+# -----------------------------
+# Helper Functions
+# -----------------------------
 def clean_artist(name):
-    """Return a cleaned artist name, or None if invalid"""
     if not isinstance(name, str):
         return None
     name = name.strip()
@@ -18,74 +26,107 @@ def clean_artist(name):
         return None
     if not re.match(r'^[\w\s\'&.-]+$', name):
         return None
-    return name.lower()  # optional: lowercase to unify names
+    return name.lower()
 
-# Load CSV
+def theoretical_mg_time(m, k):
+    return m * k * 1e-8  # O(mk)
+
+def theoretical_ss_time(m, k):
+    return m * k * 1e-8 + m * math.log2(k) * 1e-8  # O(mk + m log k)
+
+def theoretical_mg_space(n, m, k):
+    logn = math.ceil(math.log2(n)) if n > 0 else 1
+    logm = math.ceil(math.log2(m)) if m > 0 else 1
+    bits = k * (logn + logm)
+    return bits / 8 / 1024  # KB
+
+def theoretical_ss_space(n, m, k):
+    logn = math.ceil(math.log2(n)) if n > 0 else 1
+    logm = math.ceil(math.log2(m)) if m > 0 else 1
+    bits = k * (logn + logm)
+    return bits / 8 / 1024  # KB
+
+# -----------------------------
+# Load and clean data
+# -----------------------------
 df = pd.read_csv(CSV_PATH, low_memory=False, encoding='utf-8')
-
-# Extract artist column and clean
 artists = df['artist_name'].dropna().apply(clean_artist)
 artists = artists[artists.notnull()].tolist()
+m_total = len(artists)
+n_distinct = len(set(artists))
+print(f"Total valid entries: {m_total}, distinct artists: {n_distinct}")
 
-print(f"Total valid entries: {len(artists)}\n")
-
-# Get exact counts once (for comparison)
+# Exact top-K for full dataset
 exact_counts = Counter(artists)
 top_exact = exact_counts.most_common(TOP_K)
 
-# Test different counter values
-counter_values = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 200, 300, 400, 500, 525, 550, 575, 600]
+# -----------------------------
+# 1️⃣ Overlap vs counters (full stream)
+# -----------------------------
+mg_overlaps, ss_overlaps = [], []
 
-# For plotting
-mg_overlaps = []
-ss_overlaps = []
-
-print(f"Comparing Misra-Gries vs Space-Saving for Top-{TOP_K} Heavy Hitters:")
-print("=" * 60)
-print(f"{'Counters':>8} | {'MG Overlap':>15} | {'SS Overlap':>15}")
-print("=" * 60)
-
-for counters in counter_values:
-    # Run Misra-Gries
-    mg = MisraGries(counters)
+for k in counter_values:
+    # Misra-Gries
+    mg = MisraGries(k)
     for artist in artists:
         mg.update(artist)
-    
-    all_mg_results = mg.topk()
-    top_mg = all_mg_results[:TOP_K]
-    
-    # Run Space-Saving
-    ss_counters = space_saving(artists, counters)
-    top_ss = sorted(ss_counters.items(), key=lambda x: x[1][0], reverse=True)[:TOP_K]
-    top_ss = [(artist, count) for artist, (count, error) in top_ss]
-    
-    # Compute overlap with exact top-K
+    top_mg = mg.topk()[:TOP_K]
     mg_overlap = len(set(a for a, _ in top_mg) & set(a for a, _ in top_exact))
+    mg_overlaps.append(mg_overlap / TOP_K * 100)
+
+    # Space-Saving
+    ss = SpaceSaving(k)
+    for artist in artists:
+        ss.update(artist)
+    top_ss = ss.topk(TOP_K)
+    top_ss = [(artist, count) for artist, (count, error) in top_ss]
     ss_overlap = len(set(a for a, _ in top_ss) & set(a for a, _ in top_exact))
-    
-    mg_overlap_pct = mg_overlap / TOP_K * 100
-    ss_overlap_pct = ss_overlap / TOP_K * 100
-    
-    mg_overlaps.append(mg_overlap_pct)
-    ss_overlaps.append(ss_overlap_pct)
-    
-    print(f"{counters:8d} | {mg_overlap:3d}/{TOP_K} ({mg_overlap_pct:.1f}%) | "
-          f"{ss_overlap:3d}/{TOP_K} ({ss_overlap_pct:.1f}%)")
+    ss_overlaps.append(ss_overlap / TOP_K * 100)
 
-print("=" * 60)
-print(f"\nKey Takeaway:")
-print(f"- Both algorithms identify heavy hitters effectively")
-print(f"- Need ~6x counters (600) to guarantee finding all top-{TOP_K} items")
-print(f"- Overlap is what matters for heavy hitter detection, not count accuracy")
-
-# Plotting
+# Plot Overlap
 plt.figure(figsize=(10,6))
 plt.plot(counter_values, mg_overlaps, marker='o', label='Misra-Gries', color='blue')
 plt.plot(counter_values, ss_overlaps, marker='o', label='Space-Saving', color='red')
-plt.title(f'Overlap with True Top-{TOP_K} Heavy Hitters')
-plt.xlabel('Number of Counters')
+plt.title(f'Overlap with True Top-{TOP_K} Heavy Hitters (Full Stream)')
+plt.xlabel('Number of Counters (k)')
 plt.ylabel('% Overlap')
 plt.xticks(counter_values, rotation=45)
+plt.grid(True)
+plt.legend()
+plt.tight_layout()
+plt.show()
+
+# -----------------------------
+# 2️⃣ Theoretical Time & Memory vs dataset size (fixed k)
+# -----------------------------
+theo_mg_times, theo_ss_times = [], []
+theo_mg_space, theo_ss_space = [], []
+
+for m in subset_sizes:
+    theo_mg_times.append(theoretical_mg_time(m, fixed_k_for_time_memory))
+    theo_ss_times.append(theoretical_ss_time(m, fixed_k_for_time_memory))
+    theo_mg_space.append(theoretical_mg_space(n_distinct, m, fixed_k_for_time_memory))
+    theo_ss_space.append(theoretical_ss_space(n_distinct, m, fixed_k_for_time_memory))
+
+# Plot Runtime
+plt.figure(figsize=(10,6))
+plt.plot(subset_sizes, theo_mg_times, marker='o', label='Misra-Gries', color='blue')
+plt.plot(subset_sizes, theo_ss_times, marker='o', label='Space-Saving', color='red')
+plt.title(f'Theoretical Runtime vs Dataset Size (k={fixed_k_for_time_memory})')
+plt.xlabel('Number of entries (m)')
+plt.ylabel('Time (seconds, theoretical)')
+plt.grid(True)
+plt.legend()
+plt.tight_layout()
+plt.show()
+
+# Plot Memory
+plt.figure(figsize=(10,6))
+plt.plot(subset_sizes, theo_mg_space, marker='o', label='Misra-Gries', color='blue')
+plt.plot(subset_sizes, theo_ss_space, marker='o', label='Space-Saving', color='red')
+plt.title(f'Theoretical Memory Usage vs Dataset Size (k={fixed_k_for_time_memory})')
+plt.xlabel('Number of entries (m)')
+plt.ylabel('Memory (KB, theoretical)')
 plt.grid(True)
 plt.legend()
 plt.tight_layout()
